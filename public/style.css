@@ -937,3 +937,13 @@ input[type='checkbox']:focus-visible { outline: 2px solid var(--lit); outline-of
 .np-icon { background: var(--well) !important; color: var(--muted) !important; border: 1px solid var(--line); border-radius: 4px; display: grid; place-items: center; }
 .np-icon .ic { width: 22px; height: 22px; }
 .transport .btn .ic { width: 20px; height: 20px; }
+
+/* Building Wi-Fi walkthrough */
+.wz-field { display: grid; gap: 6px; margin: 12px 0; }
+.wz-field span { font-size: 13px; color: var(--muted); }
+.wz-field input { font-size: 17px; }
+.wz-warn { color: var(--warn); }
+.wz-steps .wz-big { margin: 6px 0 4px; font-family: var(--mono, ui-monospace, Menlo, monospace); font-size: 20px; color: var(--lit); user-select: all; }
+.wz-help { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+.wz-help summary { cursor: pointer; color: var(--muted); }
+.wz-help .row { gap: 8px; flex-wrap: wrap; }

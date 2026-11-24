@@ -2238,7 +2238,7 @@ function openWelcome(force = false) {
 }
 function finishWelcome() {
   try {
-    localStorage.setItem(WELCOME_KEY, '1');
+    if (wz?.kind !== 'wifi') localStorage.setItem(WELCOME_KEY, '1');
   } catch {
     /* fine */
   }
@@ -2253,6 +2253,141 @@ $('#welcomeDlg').addEventListener('cancel', (e) => {
   e.preventDefault(); // Escape: same as "Finish later"
   finishWelcome();
 });
+// ---------- walkthrough: mixer onto the building's Wi-Fi (client mode) ----------
+const WIFI_STEPS = ['wf-intro', 'wf-enter', 'wf-switch', 'wf-join', 'wf-ipads', 'wf-done'];
+function openWifiWizard() {
+  if (!latest?.mac) return;
+  let ssid = '';
+  try {
+    ssid = localStorage.getItem('mixBuildingSsid') ?? '';
+  } catch {
+    /* fine */
+  }
+  wz = { kind: 'wifi', step: 0, steps: WIFI_STEPS, ssid };
+  keys.wz = null;
+  $('#welcomeDlg').showModal();
+  renderWelcome(latest);
+}
+$('#wifiWizardBtn').addEventListener('click', openWifiWizard);
+
+const wfButton = (text, fn) => {
+  const b = el('button', { class: 'btn', type: 'button', text });
+  b.addEventListener('click', fn);
+  return b;
+};
+const putItBack = () =>
+  el('details', { class: 'wz-help' }, [
+    el('summary', { text: 'Stuck? Put the mixer back on its own Wi-Fi' }),
+    el('ol', { class: 'wz-steps' }, [
+      el('li', { text: 'On the front of the mixer, move the REMOTE switch back to Access Point. If its Wi-Fi doesn’t come back within a minute, turn the mixer off and on.' }),
+      el('li', { text: 'Join this Mac and the iPads to the mixer’s own Wi-Fi again (the network starting with XR18-).' }),
+      el('li', { text: 'Mix Assistant finds it by itself. Your Access Point settings were never changed.' }),
+      el('li', { text: 'Never hold the mixer’s reset button: holding it about 10 seconds erases the whole mixer.' }),
+    ]),
+  ]);
+
+function wfStep(id, s) {
+  const st = s.status;
+  const net = wz.ssid || 'the building’s Wi-Fi';
+  const ipads = Number(s.checklist?.auto?.find((a) => a.id === 'auto-ipads')?.detail?.match(/\d+/)?.[0] ?? 0);
+  if (id === 'wf-intro') {
+    return [
+      el('div', { class: 'wz-hero' }, [ic('live')]),
+      el('h2', { text: 'Put the mixer on the building’s Wi-Fi' }),
+      el('p', { text: 'Normally the mixer makes its own Wi-Fi, which has no internet. This moves it onto the building’s Wi-Fi instead, so the Mac, the iPads and the mixer share one network that has internet. It takes about 10 minutes. Do it midweek or well before a service, not during one.' }),
+      el('p', { class: 'wz-warn', text: 'On an open network with no password, anyone on that Wi-Fi with the free X Air app can see and change the mixer, in-ear mixes included. Only do this if you’re comfortable with that.' }),
+      el('p', { text: 'You’ll need: someone at the mixer, the X Air app on an iPad, and the building network’s exact name. It must be a network you join with no sign-in page (or with one Wi-Fi password), and it must offer 2.4 GHz.' }),
+      el('label', { class: 'wz-field' }, [el('span', { text: 'Building Wi-Fi name (exactly as it appears in Wi-Fi settings)' }), el('input', { id: 'wfSsid', value: wz.ssid, maxlength: '64', autocomplete: 'off', placeholder: 'e.g. School-Guest' })]),
+      el('label', { class: 'switch' }, [el('input', { type: 'checkbox', id: 'wfSecured', ...(wz.secured ? { checked: '' } : {}) }), el('span', { text: 'This network has a Wi-Fi password' })]),
+      el('p', { class: 'muted', text: 'Connections drop while the mixer moves: this Mac and the iPads lose the mixer for a minute or two. The sound keeps going, but Mix Assistant can’t put anything back while it’s disconnected, so it goes to Hands off first (every fader back where people set it, nothing changed) and you turn it back on at the end.' }),
+    ];
+  }
+  if (id === 'wf-enter') {
+    return [
+      el('h2', { text: '1. Tell the mixer the network' }),
+      wzStatus(s.handsOff ? true : false, s.handsOff ? 'Hands off is on: Mix Assistant won’t change anything while connections drop.' : 'Hands off isn’t on. Turn it on before moving the mixer.'),
+      ...(s.handsOff ? [] : [el('div', { class: 'row' }, [wfButton('Turn on Hands off', () => send({ type: 'handsOff', on: true }))])]),
+      wzStatus(st.connected ? true : null, st.connected ? 'Mixer connected on its own Wi-Fi, as it should be for this step.' : 'Not connected to the mixer. Join this Mac to the mixer’s own Wi-Fi first.'),
+      el('p', { text: 'With the iPad still on the mixer’s own Wi-Fi, open the X Air app:' }),
+      el('ol', { class: 'wz-steps' }, [
+        el('li', { text: 'Tap Setup, then the Network tab.' }),
+        el('li', {}, [el('span', { text: 'In the WIFI CLIENT box, set Network Name to:' }), el('div', { class: 'wz-big', text: net })]),
+        el('li', { text: wz.secured ? 'Tap WPA2 and type the network’s password in Key.' : 'Tap OPEN (the network has no password). Leave Key empty.' }),
+        el('li', { text: 'Tap DHCP (top right of that box).' }),
+        el('li', { text: 'Tap APPLY. Nothing changes yet: the mixer keeps its own Wi-Fi until the switch is moved.' }),
+      ]),
+      el('p', { class: 'muted small', text: 'Leave the ACCESS POINT and ETHERNET boxes alone. They’re how you get back.' }),
+      putItBack(),
+    ];
+  }
+  if (id === 'wf-switch') {
+    return [
+      el('h2', { text: '2. Move the switch on the mixer' }),
+      el('ol', { class: 'wz-steps' }, [
+        el('li', { text: 'On the front of the mixer, find the small REMOTE switch (Ethernet / Access Point / WiFi Client).' }),
+        el('li', { text: 'Move it to WiFi Client.' }),
+        el('li', { text: 'The mixer’s own Wi-Fi goes away, so this Mac and the iPads lose it. That’s expected.' }),
+        el('li', { text: 'If the next step can’t find the mixer after a minute, turn the mixer off and on with the switch left on WiFi Client.' }),
+      ]),
+      wzStatus(st.connected ? null : true, st.connected ? 'Still connected to the mixer’s own Wi-Fi: the switch hasn’t taken effect yet.' : 'The mixer’s own Wi-Fi is gone. Good: go on to the next step.'),
+      putItBack(),
+    ];
+  }
+  if (id === 'wf-join') {
+    const out = [
+      el('h2', { text: `3. Join this Mac to ${net}` }),
+      el('p', { text: `Click the Wi-Fi icon at the top of the Mac’s screen and choose ${net}. Mix Assistant then looks for the mixer there by itself: give it about 30 seconds after the Mac joins.` }),
+      wzStatus(st.connected ? true : st.searching || !st.connected ? null : false, st.connected ? `Found the mixer at ${st.host ?? st.mixer?.ip ?? ''}. It’s on the building’s Wi-Fi.` : 'Looking for the mixer on this network…'),
+    ];
+    if (!st.connected) {
+      out.push(
+        el('details', { class: 'wz-help' }, [
+          el('summary', { text: 'Not finding it after a minute?' }),
+          el('ol', { class: 'wz-steps' }, [
+            el('li', { text: `Check this Mac really is on ${net}.` }),
+            el('li', { text: `Join the iPad to ${net} too and open X Air. If X Air finds the mixer, it shows its address (four numbers like 10.20.30.40). Type it here:` }),
+            el('li', {}, [
+              el('div', { class: 'row' }, [
+                el('input', { id: 'wfAddr', placeholder: 'Mixer address', inputmode: 'decimal', maxlength: '15', autocomplete: 'off', 'aria-label': 'Mixer address' }),
+                wfButton('Try this address', () => send({ type: 'tryMixerAddress', host: $('#wfAddr').value })),
+              ]),
+            ]),
+            el('li', { text: 'If X Air can’t find it either: the name may not match exactly (capitals and spaces count), the network may be 5 GHz only, or the network may stop devices seeing each other. No mixer setting fixes that last one: put the mixer back (below) and keep using its own Wi-Fi.' }),
+          ]),
+        ]),
+      );
+    }
+    out.push(putItBack());
+    return out;
+  }
+  if (id === 'wf-ipads') {
+    return [
+      el('h2', { text: `4. Join the iPads to ${net}` }),
+      el('ol', { class: 'wz-steps' }, [
+        el('li', { text: `On each iPad: Settings → Wi-Fi → ${net}.` }),
+        el('li', { text: 'The Mac’s address is different on this network, so scan the QR code again: click Connect an iPad below and point the iPad’s Camera at it.' }),
+        el('li', { text: 'Open the link, then Share → Add to Home Screen (replace the old icon).' }),
+      ]),
+      el('div', { class: 'row' }, [wfButton('Connect an iPad', () => openConnect())]),
+      wzStatus(ipads > 0 ? true : null, ipads > 0 ? `${ipads} iPad${ipads > 1 ? 's' : ''} connected over ${net}. The network lets devices see each other.` : 'Waiting for an iPad to connect… If an iPad on this network can’t open Mix Assistant at all, the network blocks devices from seeing each other: put the mixer back.'),
+      wzStatus(st.connected ? true : false, st.connected ? 'Mixer still connected.' : 'Mixer not connected.'),
+      putItBack(),
+    ];
+  }
+  // wf-done
+  return [
+    el('div', { class: 'wz-hero' }, [ic('done')]),
+    el('h2', { text: st.connected && ipads > 0 ? 'The mixer is on the building’s Wi-Fi' : 'Almost there' }),
+    wzStatus(st.connected ? true : false, st.connected ? 'Mixer connected.' : 'Mixer not connected: go back a step, or put the mixer back.'),
+    wzStatus(ipads > 0 ? true : null, ipads > 0 ? 'An iPad is connected.' : 'No iPad connected yet.'),
+    el('p', { text: 'Save this as a venue so its notes show in the setup checklist each week:' }),
+    el('label', { class: 'wz-field' }, [el('span', { text: 'Venue name' }), el('input', { id: 'wfVenue', value: 'School (building Wi-Fi)', maxlength: '40' })]),
+    ...(s.handsOff ? [el('p', { text: 'Mix Assistant is still in Hands off. “Save and finish” turns it back on once the mixer is connected; if it isn’t, it stays in Hands off until you turn it on.' })] : []),
+    el('p', { class: 'muted', text: `Each Sunday: power the mixer (it rejoins ${net} by itself), join the Mac and iPads to ${net}. If an iPad can’t open Mix Assistant, the Mac’s address changed: scan the QR code again.` }),
+    putItBack(),
+  ];
+}
+
 function wzGo(d) {
   if (!wz) return;
   wz.step = Math.max(0, Math.min(wz.steps.length - 1, wz.step + d));
@@ -2263,6 +2398,28 @@ function wzGo(d) {
 function wzNext() {
   if (!wz) return;
   const id = wz.steps[wz.step];
+  if (id === 'wf-intro') {
+    const v = $('#wfSsid')?.value.trim() ?? '';
+    if (!v) {
+      $('#wfSsid')?.focus();
+      return;
+    }
+    if (!latest?.handsOff) send({ type: 'handsOff', on: true }); // nothing changes while connections drop
+    wz.ssid = v;
+    wz.secured = !!$('#wfSecured')?.checked;
+    try {
+      localStorage.setItem('mixBuildingSsid', v);
+    } catch {
+      /* fine */
+    }
+  }
+  if (id === 'wf-done') {
+    const name = $('#wfVenue')?.value.trim();
+    if (latest?.handsOff && latest?.status?.connected) send({ type: 'handsOff', on: false });
+    if (name) send({ type: 'saveVenue', name, connection: 'wifi', notes: `Mixer on the building Wi-Fi "${wz.ssid}" (REMOTE switch on WiFi Client). Join the Mac and iPads to "${wz.ssid}". To undo: REMOTE switch to Access Point, then join the mixer's own Wi-Fi.` });
+    finishWelcome();
+    return;
+  }
   if (id === 'venue') {
     const name = $('#wzVenue')?.value.trim();
     if (name) send({ type: 'saveVenue', name, notes: $('#wzVenueNotes')?.value ?? '', connection: latest?.mac?.connection?.mode ?? 'auto' });
@@ -2305,10 +2462,11 @@ function renderWelcome(s) {
   $('#wzDots').replaceChildren(...wz.steps.map((x, i) => el('span', { class: i < wz.step ? 'done' : i === wz.step ? 'now' : '' })));
   $('#wzBack').hidden = wz.step === 0;
   $('#wzSkip').hidden = !['venue', 'positions', 'ipads', 'pco', 'pro', 'home'].includes(id);
-  $('#wzNext').textContent = id === 'done' ? (wz.kind === 'ipad' ? 'Start getting ready' : 'Finish') : id === 'hello' ? "Let's go" : 'Next';
+  $('#wzNext').textContent = id === 'done' || id === 'wf-done' ? (wz.kind === 'ipad' ? 'Start getting ready' : wz.kind === 'wifi' ? 'Save and finish' : 'Finish') : id === 'hello' ? "Let's go" : id === 'wf-intro' ? 'Start' : 'Next';
+  $('#wzClose').textContent = wz.kind === 'wifi' ? 'Close' : 'Finish later';
   // Rebuild when the step or what it shows changes, but never while someone is typing in it.
   const typing = document.activeElement && $('#wzBody').contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
-  const live = [id, s.status.connected, s.status.searching, s.status.mixer?.name, s.checklist?.auto?.find((a) => a.id === 'auto-ipads')?.detail, s.mac?.venues?.length, s.mac?.connection?.mode, s.setlist?.pco?.configured, s.setlist?.pro?.host, s.setlist?.pro?.connected, s.setlist?.slots, tech];
+  const live = [id, wz.ssid, s.status.host, s.handsOff, s.status.connected, s.status.searching, s.status.mixer?.name, s.checklist?.auto?.find((a) => a.id === 'auto-ipads')?.detail, s.mac?.venues?.length, s.mac?.connection?.mode, s.setlist?.pco?.configured, s.setlist?.pro?.host, s.setlist?.pro?.connected, s.setlist?.slots, tech];
   if (typing || !changed('wz', live)) return;
   $('#wzBody').replaceChildren(...wzStep(id, s));
 }
@@ -2318,6 +2476,7 @@ function wzStatus(ok, text) {
 }
 
 function wzStep(id, s) {
+  if (wz.kind === 'wifi') return wfStep(id, s);
   const mac = wz.kind === 'mac';
   const st = s.status;
   if (id === 'hello') {

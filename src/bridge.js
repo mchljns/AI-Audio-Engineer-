@@ -44,6 +44,8 @@ const QR_SCRIPT = createRequire(import.meta.url).resolve('qrcode-generator');
 const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
 const RESYNC_MS = 30000;
 const REDISCOVER_AFTER_MS = 20000;
+const MAX_MIXER_HINTS = 4;
+const isIPv4 = (s) => typeof s === 'string' && /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(s) && s.split('.').every((n) => Number(n) <= 255) && !/^(0|255)\./.test(s) && !s.endsWith('.255') && !s.endsWith('.0');
 const PUSH_MS = 100;
 const MAX_ALERTS = 50;
 const SEARCH_LOG_EVERY_MS = 5 * 60 * 1000;
@@ -245,6 +247,9 @@ export class Bridge {
     let blocked = 0;
     const found = await discoverMixers({
       port: this.config.mixerPort ?? OSC_PORT,
+      // Addresses the mixer had before or that a person typed: asked directly, for networks
+      // (like a school's) that don't pass the broadcast search along.
+      extraHosts: [...(this.config.extraMixerHosts ?? []), ...this.#mixerHints()],
       onSendError: (err) => BLOCKED_CODES.has(err.code) && blocked++,
     });
     if (blocked && !found.length) this.#networkBlocked();
@@ -255,6 +260,44 @@ export class Bridge {
     this.preferenceMet = preferenceMet;
     if (pick && found.length > 1) console.log(`Found ${found.length} mixer addresses: ${found.map((m) => `${m.name} ${m.host} (${kindLabel(m.path?.kind)})`).join(', ')}`);
     return pick ?? null;
+  }
+
+  #mixerHints() {
+    return (Array.isArray(this.settings.mixerHints) ? this.settings.mixerHints : []).filter(isIPv4).slice(0, MAX_MIXER_HINTS);
+  }
+
+  #rememberMixerHost(host) {
+    if (!isIPv4(host) || host.startsWith('127.')) return;
+    const list = [host, ...this.#mixerHints().filter((h) => h !== host)].slice(0, MAX_MIXER_HINTS);
+    if (JSON.stringify(list) === JSON.stringify(this.settings.mixerHints)) return;
+    this.settings.mixerHints = list;
+    this.#saveSettings();
+  }
+
+  /** A person typed the mixer's address (shown in X Air's connection screen). Booth Mac only. */
+  #tryMixerAddress(host) {
+    const h = String(host ?? '').trim();
+    if (!isIPv4(h)) {
+      this.alert({ level: 'warn', source: 'connection', message: `"${h.slice(0, 40)}" isn't a mixer address. It looks like four numbers with dots, e.g. 10.20.30.40.` });
+      return;
+    }
+    this.settings.mixerHints = [h, ...this.#mixerHints().filter((x) => x !== h)].slice(0, MAX_MIXER_HINTS);
+    this.#saveSettings();
+    this.alert({ level: 'info', source: 'connection', message: `Looking for the mixer at ${h}…` });
+    // Ask right away rather than waiting for the next search.
+    if (!this.status.connected && this.client && this.config.mixerHost === 'auto' && !this.rediscovering) {
+      this.rediscovering = true;
+      this.#discoverOnce()
+        .then(async (pick) => {
+          if (pick && pick.host !== this.client.host) {
+            await this.client.setHost(pick.host);
+            this.status.host = pick.host;
+          } else if (!pick) {
+            this.alert({ level: 'warn', source: 'connection', message: `No mixer answered at ${h}. Check this Mac is on the same Wi-Fi as the mixer, and the address in X Air.` });
+          }
+        })
+        .finally(() => (this.rediscovering = false));
+    }
   }
 
   /** Which connection the Mac is using to reach the mixer right now. */
@@ -391,6 +434,7 @@ export class Bridge {
       this.status.mixer = info;
       this.disconnectedAt = 0;
       console.log(`Connected to mixer at ${this.client.host}`);
+      this.#rememberMixerHost(this.client.hostIp ?? this.client.host);
       this.#updatePath().then(() =>
         this.alert({ level: 'ok', source: 'connection', message: `Connected to the mixer${this.status.path && this.status.path.kind !== 'local' ? ` over ${this.status.path.label}` : ''}.` }),
       );
@@ -480,8 +524,9 @@ export class Bridge {
   handleCommand(cmd, { local = true } = {}) {
     if (!cmd || typeof cmd !== 'object' || typeof cmd.type !== 'string') return;
     // Things only the booth Mac's own screen can do (not iPads).
-    if (['checkUpdate', 'installUpdate', 'practice', 'setConnection', 'saveVenue', 'deleteVenue', 'selectVenue', 'setMixerModel'].includes(cmd.type)) {
+    if (['checkUpdate', 'installUpdate', 'practice', 'setConnection', 'saveVenue', 'deleteVenue', 'selectVenue', 'setMixerModel', 'tryMixerAddress'].includes(cmd.type)) {
       if (!local) return;
+      if (cmd.type === 'tryMixerAddress') return this.#tryMixerAddress(cmd.host);
       if (cmd.type === 'setMixerModel') return this.#setMixerModel(cmd.model);
       if (cmd.type === 'checkUpdate') return this.updater.check();
       if (cmd.type === 'installUpdate') return this.updater.install();
