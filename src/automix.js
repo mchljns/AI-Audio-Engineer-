@@ -44,6 +44,8 @@ export const MODES = {
   idle: { label: 'Quiet', hint: 'Nothing happening' },
 };
 
+const MIN_TARGET_DB = -30; // the most any automatic cut can take off a fader
+const HUMAN_HOLD_MS = 4000; // after a person sets a fader, hands off it for this long
 const DEFAULTS = {
   speechAutomix: true,
   duckMusic: true,
@@ -208,10 +210,23 @@ export class AutoMix extends EventEmitter {
   humanFader(id, value) {
     const c = this.ch.get(id);
     if (!c) return false;
-    c.home = this.#homeFrom(value, c.offsetDb);
-    c.lastSent = value;
-    this.dirty = true;
+    this.#takeHumanLevel(c, value);
     return true;
+  }
+
+  /**
+   * A person set this fader. What they set is what they want to hear now, so it becomes the
+   * channel's level with nothing taken off (an old cut is dropped, not added back on top later),
+   * and the auto-mix leaves it alone for a few seconds.
+   */
+  #takeHumanLevel(c, value) {
+    c.home = value > 0 ? value : 0;
+    c.offsetDb = 0;
+    c.targetDb = 0;
+    c.shareDb = 0;
+    c.lastSent = value;
+    c.heldUntil = (this.clock ?? Date.now()) + HUMAN_HOLD_MS;
+    this.dirty = true;
   }
 
   // ---------- main loop ----------
@@ -219,6 +234,7 @@ export class AutoMix extends EventEmitter {
   /** Call on every meter update. `now` is injectable for tests. */
   tick(now = Date.now()) {
     if (!this.enabled) return;
+    this.clock = now;
     const groups = this.#classify();
     this.lastGroups = groups;
     this.#trackLevels(groups.all, now);
@@ -250,8 +266,14 @@ export class AutoMix extends EventEmitter {
       } else this.candidate = null;
     }
 
-    // Speech auto-mix (gain sharing)
-    if (this.settings.speechAutomix && groups.speech.length >= 2) this.#gainShare(groups.speech, now);
+    // Speech auto-mix (gain sharing). Each speech target is rebuilt from scratch every frame, so
+    // nothing applied on top of it (a feedback pull) can pile up from one frame to the next.
+    const sharing = this.settings.speechAutomix && groups.speech.length >= 2;
+    if (sharing) this.#gainShare(groups.speech, now);
+    for (const id of groups.speech) {
+      const c = this.ch.get(id);
+      c.targetDb = sharing ? (c.shareDb ?? 0) : 0;
+    }
 
     // Song mix: during worship, the current song's lead singer and lead instrument stand out
     // (everyone else sits back a little). Only cuts, never boosts; set by the set/song buttons.
@@ -297,7 +319,7 @@ export class AutoMix extends EventEmitter {
     if (this.fbPull?.size) {
       for (const [id, p] of this.fbPull) {
         if (now > p.until) this.fbPull.delete(id);
-        else if (this.ch.has(id)) this.ch.get(id).targetDb = Math.min(this.ch.get(id).targetDb, (this.ch.get(id).targetDb ?? 0) + p.db);
+        else if (this.ch.has(id)) this.ch.get(id).targetDb = (this.ch.get(id).targetDb ?? 0) + p.db; // once, on this frame's fresh target
       }
     }
 
@@ -361,7 +383,7 @@ export class AutoMix extends EventEmitter {
   #gainShare(ids, now) {
     const live = ids.filter((id) => this.state.strips[id].on);
     if (live.length < 2) {
-      for (const id of ids) this.ch.get(id).targetDb = 0;
+      for (const id of ids) this.ch.get(id).shareDb = 0;
       return;
     }
     const anyoneTalking = live.some((id) => now - this.ch.get(id).lastActive < 250);
@@ -371,7 +393,7 @@ export class AutoMix extends EventEmitter {
     for (const id of live) {
       const c = this.ch.get(id);
       const share = 10 * Math.log10(10 ** (Math.max(c.env, c.floor) / 10) / sum);
-      c.targetDb = Math.max(-this.settings.maxCutDb, Math.min(0, share));
+      c.shareDb = Math.max(-this.settings.maxCutDb, Math.min(0, share));
     }
   }
 
@@ -380,6 +402,8 @@ export class AutoMix extends EventEmitter {
     if (!c || !(c.home > 0)) return; // fader all the way down: nothing to manage
     const s = this.state.strips[id];
     if (!s.on) return;
+    if (c.heldUntil > (this.clock ?? Date.now())) return; // a person just set this fader: leave it with them for a moment
+    c.targetDb = Math.max(MIN_TARGET_DB, c.targetDb); // never further down than this, whatever stacks up
     const up = c.targetDb > c.offsetDb;
     // Speech: open fast, close gently. Music duck: down in ~0.3 s, back up in ~1.5 s.
     // Music comes back up gently after speech, but fast when worship starts so the first notes aren't quiet.
@@ -468,6 +492,9 @@ export class AutoMix extends EventEmitter {
     const gap = -dev + Math.max(0, bandOver); // dB the lead needs to come up to sit as usual
     let voc = 0;
     let band = 0;
+    // Between phrases (a breath), hold everything where it is: no boost, and the band doesn't dip.
+    const loudNow = now - (c.lastLoud ?? 0) < 300;
+    if (gap > RIDE_DEADBAND_DB && !loudNow) return { lead, voc: 0, band: r.band ?? 0 };
     if (gap > RIDE_DEADBAND_DB) {
       const need = (gap - RIDE_DEADBAND_DB) * lv.amount;
       // Only while they're singing this instant, and not on a mic that showed signs of feedback.
@@ -571,9 +598,7 @@ export class AutoMix extends EventEmitter {
     }
     if (field === 'fader' && Math.abs(s.fader - c.lastSent) > HUMAN_MOVE_TOLERANCE) {
       // Someone moved it: that's the new level this channel should sit at.
-      c.home = this.#homeFrom(s.fader, c.offsetDb);
-      c.lastSent = s.fader;
-      this.dirty = true;
+      this.#takeHumanLevel(c, s.fader);
     }
   }
 

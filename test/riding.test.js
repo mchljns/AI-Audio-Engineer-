@@ -121,3 +121,20 @@ test('no song lead: the singer carrying the song is followed; a full chorus favo
   run({ 4: -85, 5: -85 }, 3000); // Sarah alone on the verse
   assert.equal(mix.ride.lead, '3');
 });
+
+test('vocal riding: the band does not dip in the lead singer\'s breaths', () => {
+  const { mix, run, offset } = rig();
+  mix.setFocus({}, { lead: ['3'], names: { 3: 'Sarah' } });
+  run({ ...band, 3: -16 }, 20000);
+  run({ 3: -26 }, 3000); // under her normal: band comes down a little to make room
+  const bandWhileSinging = offset('6');
+  let lowest = bandWhileSinging;
+  // Phrases with short breaths between them (just under the 0.4 s it takes to lose the lead).
+  for (let i = 0; i < 6; i++) {
+    run({ 3: -26 }, 1200);
+    lowest = Math.min(lowest, offset('6'));
+    run({ 3: -85 }, 380);
+    lowest = Math.min(lowest, offset('6'));
+  }
+  assert.ok(lowest >= bandWhileSinging - 0.3, `no extra dip in breaths (singing ${bandWhileSinging}, lowest ${lowest})`);
+});

@@ -125,6 +125,8 @@ export class Effects {
       if (partial[k] === null || partial[k] === 0) this.settings[k] = null;
       else if ([1, 2, 3, 4].includes(Number(partial[k]))) this.settings[k] = Number(partial[k]);
     }
+    // A person picked the delay effect: from now on the app may run its sends.
+    if (partial.delayFx !== undefined) this.settings.delayChosen = !!this.settings.delayFx;
     if (this.settings.reverbFx && this.settings.reverbFx === this.settings.delayFx) this.settings.delayFx = null;
     if (!this.settings.follow) this.releaseAll();
     return this.settings;
@@ -331,16 +333,25 @@ export class Effects {
     }
   }
 
+  /**
+   * Delay on the lead singer for light-delay songs. Only once a person has said which effect is the
+   * delay (picked it, or confirmed the one-tap setup): until then FX2, or whatever it is, belongs to
+   * whoever set it up. And it only ever takes back a send it raised itself.
+   */
   #manageDelaySends(mode) {
     const fx = this.settings.delayFx;
-    if (!fx) return;
+    if (!fx || !(this.settings.delayChosen || this.settings.fxConf?.delay)) return;
+    this.delayRaised ??= new Set();
     const bus = fxSendBus(fx);
     const on = mode === 'worship' && this.song.delay;
     for (const id of STRIP_IDS) {
       const s = this.state.strips[id];
       if (!s?.synced || resolveRole(s, this.roleStore).role !== 'vocal') continue;
       const db = on && this.song.lead.includes(id) ? (this.song.amounts[id] ?? DEFAULT_DELAY_DB) : null;
+      if (db === null && !this.delayRaised.has(id)) continue; // not ours: leave it alone
       const want = db === null ? 0 : dbToFloat(db);
+      if (db === null) this.delayRaised.delete(id);
+      else this.delayRaised.add(id);
       if (Math.abs((s.sends?.[bus] ?? 0) - want) > 0.005) {
         s.sends[bus] = want;
         this.client.setFloat(paths.send(id, bus), want);

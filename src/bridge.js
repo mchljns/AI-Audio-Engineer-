@@ -871,7 +871,15 @@ export class Bridge {
         if (!saved) return;
         const fxv = this.effects?.settings.reverbFx;
         if (fxv && saved.verbDb !== undefined) for (const ch of t.channels) this.#setFxSend(ch, fxv, saved.verbDb);
-        r = { model: { ...t.model, ...saved, b1: { ...t.model.b1, ...saved.b1 }, b2: { ...t.model.b2, ...saved.b2 }, b3: { ...t.model.b3, ...saved.b3 }, b4: { ...t.model.b4, ...saved.b4 }, comp: { ...t.model.comp, ...saved.comp }, gate: { ...t.model.gate, ...saved.gate } }, note: `Loaded ${t.name}'s saved tone` };
+        // Input gain stays as it is today (a different mic or pack needs a different gain, and gain
+        // changes the in-ears): it's offered as a suggestion instead. The compressor and gate
+        // thresholds move with the difference so they keep doing the same job.
+        const { gainDb: savedGain, ...savedTone } = saved;
+        const shift = Number.isFinite(savedGain) && Number.isFinite(t.model.gainDb) ? t.model.gainDb - savedGain : 0;
+        if (saved.comp?.thr !== undefined) savedTone.comp = { ...saved.comp, thr: Math.max(-60, Math.min(0, Math.round(saved.comp.thr + shift))) };
+        if (saved.gate?.thr !== undefined) savedTone.gate = { ...saved.gate, thr: Math.max(-80, Math.min(0, Math.round(saved.gate.thr + shift))) };
+        const gainNote = Number.isFinite(savedGain) && Math.abs(shift) >= 3 ? ` Gain left as it is (${t.model.gainDb > 0 ? '+' : ''}${Math.round(t.model.gainDb)} dB; last time ${savedGain > 0 ? '+' : ''}${Math.round(savedGain)} dB). Tap Set level if they sound too quiet or loud.` : '';
+        r = { model: { ...t.model, ...savedTone, b1: { ...t.model.b1, ...savedTone.b1 }, b2: { ...t.model.b2, ...savedTone.b2 }, b3: { ...t.model.b3, ...savedTone.b3 }, b4: { ...t.model.b4, ...savedTone.b4 }, comp: { ...t.model.comp, ...savedTone.comp }, gate: { ...t.model.gate, ...savedTone.gate } }, note: `Loaded ${t.name}'s saved tone.${gainNote}` };
         break;
       }
       default:
@@ -1129,7 +1137,7 @@ export class Bridge {
         }
         if (band) {
           const next = { ...model, eqOn: true, [`b${band}`]: { type: 2, hz: same?.hz ?? hit.hz, q: 8, db } };
-          this.tone.write([id], next, `Feedback at ${at}: narrow cut ${db} dB`);
+          this.tone.write([id], next, `Feedback at ${at}: narrow cut ${db} dB`, { auto: true });
           const entry = { band, hz: same?.hz ?? hit.hz, db, at: now, lifted: now };
           this.autoNotches.set(id, [...list.filter((n) => n !== same), entry]);
           cut = `${db} dB narrow cut at ${at}`;
@@ -1151,7 +1159,7 @@ export class Bridge {
         if (!model) continue;
         n.db = Math.min(0, n.db + 1);
         n.lifted = now;
-        this.tone.write([id], { ...model, [`b${n.band}`]: { ...model[`b${n.band}`], db: n.db } }, n.db === 0 ? 'Feedback cut no longer needed: removed' : `Feedback cut lifted to ${n.db} dB`);
+        this.tone.write([id], { ...model, [`b${n.band}`]: { ...model[`b${n.band}`], db: n.db } }, n.db === 0 ? 'Feedback cut no longer needed: removed' : `Feedback cut lifted to ${n.db} dB`, { auto: true, clear: n.db === 0 });
       }
       this.autoNotches.set(id, list.filter((n) => n.db < 0));
     }
@@ -1192,13 +1200,13 @@ export class Bridge {
         const cur = model.hpOn ? model.hpHz : 20;
         if (cur >= target - 2) continue;
         for (const ch of t.channels) this.bass.raised.set(String(ch), { hpOn: model.hpOn, hpHz: model.hpHz });
-        this.tone.write(t.channels.map(String), { ...model, hpOn: true, hpHz: target }, `Bass is playing: low cut ${target} Hz so ${name} and the bass don't pile up`);
+        this.tone.write(t.channels.map(String), { ...model, hpOn: true, hpHz: target }, `Bass is playing: low cut ${target} Hz so ${name} and the bass don't pile up`, { auto: true });
         changed.push(`${name} low cut ${target} Hz`);
       } else {
         const was = this.bass.raised.get(String(t.channels[0]));
         if (!was) continue;
         for (const ch of t.channels) this.bass.raised.delete(String(ch));
-        this.tone.write(t.channels.map(String), { ...model, hpOn: was.hpOn, hpHz: was.hpHz }, `No bass: ${name} keeps its low end again`);
+        this.tone.write(t.channels.map(String), { ...model, hpOn: was.hpOn, hpHz: was.hpHz }, `No bass: ${name} keeps its low end again`, { auto: true, clear: true });
         changed.push(`${name} back to its own low end`);
       }
     }
@@ -1736,7 +1744,9 @@ export class Bridge {
     const now = Date.now();
     const t = this.pinTries.get(ip) ?? { fails: 0, until: 0 };
     if (t.until > now) return { ok: false, retryIn: Math.ceil((t.until - now) / 1000) };
-    if (typeof pin === 'string' && pin.length === this.pin.length && crypto.timingSafeEqual(Buffer.from(pin), Buffer.from(this.pin))) {
+    // Digits only, same length: anything else is simply wrong (and never reaches the comparison,
+    // which throws on inputs of different byte lengths).
+    if (typeof pin === 'string' && /^\d+$/.test(pin) && pin.length === this.pin.length && crypto.timingSafeEqual(Buffer.from(pin), Buffer.from(this.pin))) {
       this.pinTries.delete(ip);
       return { ok: true };
     }
@@ -1811,9 +1821,14 @@ export class Bridge {
         }
         if (!cmd || typeof cmd !== 'object') return;
         if (cmd.type === 'auth') {
-          const r = ws.authed ? { ok: true } : this.#checkPin(ip, cmd.pin);
-          ws.authed = r.ok;
-          ws.send(JSON.stringify(r.ok ? { type: 'hello', authed: true } : { type: 'auth-failed', retryIn: r.retryIn }));
+          try {
+            const r = ws.authed ? { ok: true } : this.#checkPin(ip, cmd.pin);
+            ws.authed = r.ok;
+            ws.send(JSON.stringify(r.ok ? { type: 'hello', authed: true } : { type: 'auth-failed', retryIn: r.retryIn }));
+          } catch (err) {
+            console.error('PIN check error:', err.message);
+            ws.send(JSON.stringify({ type: 'auth-failed', retryIn: 0 }));
+          }
           return;
         }
         if (!ws.authed) return;

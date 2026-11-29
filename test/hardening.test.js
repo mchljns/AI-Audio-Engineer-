@@ -126,6 +126,19 @@ test('PIN protects the mixer from other devices', async (t) => {
     ws.close();
   });
 
+  await t.test('a PIN with accented or odd characters is just wrong: it cannot crash the bridge', async () => {
+    const ws = new WebSocket(`ws://${base}/ws`);
+    const msgs = [];
+    ws.on('message', (d) => msgs.push(JSON.parse(d)));
+    await new Promise((r) => ws.on('open', r));
+    ws.send(JSON.stringify({ type: 'auth', pin: 'éééé' })); // same length as the PIN, more bytes
+    ws.send(JSON.stringify({ type: 'auth', pin: '48é1' }));
+    assert.ok(await until(() => msgs.filter((m) => m.type === 'auth-failed').length === 2), 'both refused');
+    const r = await fetch(`http://${base}/api/state?pin=${encodeURIComponent('éééé')}`);
+    assert.equal(r.status, 401, 'refused over HTTP too, still running');
+    ws.close();
+  });
+
   await t.test('too many wrong PINs locks that device out for a minute', async () => {
     for (let i = 0; i < 5; i++) await fetch(`http://${base}/api/state?pin=9999`);
     const r = await fetch(`http://${base}/api/state?pin=4821`);

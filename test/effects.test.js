@@ -80,6 +80,9 @@ test('light delay: only the lead singer, only on marked songs, only during worsh
   const { fx, run, lastSent } = rig();
   fx.setSong({ delay: true, lead: ['3'], amounts: {}, bpm: 72 });
   run('worship', 2);
+  assert.equal(lastSent('/ch/03/mix/08/level'), undefined, 'FX2 left alone until a person says it is the delay');
+  fx.update({ delayFx: 2 }); // picked in Effects
+  run('worship', 2);
   assert.ok(Math.abs(floatToDb(lastSent('/ch/03/mix/08/level')) - -16) < 0.1, 'lead gets a light delay send');
   assert.equal(lastSent('/ch/04/mix/08/level'), undefined, 'other singers none');
   assert.match(fx.describe({ 3: 'Sarah' }).join(' '), /Light delay on Sarah \(625 ms at 72 BPM\)/);
@@ -91,6 +94,8 @@ test('light delay: only the lead singer, only on marked songs, only during worsh
   fx.setSong({ delay: true, lead: ['3'], amounts: { 3: -11 } });
   run('worship', 2);
   assert.ok(Math.abs(floatToDb(lastSent('/ch/03/mix/08/level')) - -11) < 0.1, "uses the person's saved amount");
+  // A send the app didn't raise (someone set Vox 2's FX2 in X Air) is never taken back.
+  assert.equal(lastSent('/ch/04/mix/08/level'), undefined, 'Vox 2 never touched');
   assert.deepEqual(delayTimes(120), { bpm: 120, quarter: 500, dottedEighth: 375 });
   assert.equal(delayTimes(10), null);
 });

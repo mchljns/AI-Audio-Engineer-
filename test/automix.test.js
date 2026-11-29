@@ -112,15 +112,24 @@ test('a short prayer between songs does not mute the singers', () => {
   assert.ok(state.strips['3'].fader > 0);
 });
 
-test('a person moving a fader sets a new home level, and the automix works from there', () => {
+test('a person moving a cut-down fader: what they set is the level, never louder later', () => {
   const { run, mix, state, offset } = rig();
   run({ 1: -20, 2: -60 }, 3000);
-  const cut = offset('2');
-  // Someone pushes the announce fader to -5 dB in the X Air app.
+  assert.ok(offset('2') < -10, 'announce mic is being cut');
+  // Someone pushes the cut-down announce fader to -5 dB in the X Air app.
   state.strips['2'].fader = dbToFloat(-5);
   state.strips['2'].faderDb = -5;
   state.emit('change', { id: '2', field: 'fader' });
-  assert.ok(Math.abs(floatToDb(mix.ch.get('2').home) - (-5 - cut)) < 0.6, 'home = their level without our cut');
+  assert.ok(Math.abs(floatToDb(mix.ch.get('2').home) - -5) < 0.1, 'home = exactly what they set (not their level plus our old cut)');
+  assert.equal(offset('2'), 0);
+  // Left with them for a moment…
+  run({ 1: -20, 2: -60 }, 2000);
+  assert.ok(Math.abs(state.strips['2'].faderDb - -5) < 0.1, 'not moved straight back under their finger');
+  // …then the auto-mix works from their level, and when the announcer talks it opens to -5 dB, not above.
+  run({ 1: -20, 2: -60 }, 6000);
+  assert.ok(offset('2') < -5, 'cut again from their level while the other mic talks');
+  run({ 1: -60, 2: -20 }, 6000);
+  assert.ok(state.strips['2'].faderDb <= -5 + 0.1, `opens back to their -5 dB, no higher (got ${state.strips['2'].faderDb})`);
 });
 
 test('a person bringing a turned-down singer back up takes it over', () => {
@@ -219,4 +228,25 @@ test('song mix: only during worship, only cuts, and a person still wins', () => 
   assert.ok(offset('4') > -0.5, 'switch off: no song mix');
   for (const c of mix.ch.values()) assert.ok(c.offsetDb <= 0);
   assert.ok(state.strips['4'].on);
+});
+
+test('a feedback pull takes 3 dB off once and comes back, even with one speech mic or nobody talking', () => {
+  // One speech mic (no gain sharing at all): the common small-church setup.
+  const one = rig();
+  one.state.strips['2'].name = '';
+  one.run({ 1: -20 }, 2000);
+  one.mix.feedbackPull('1', -3, 2000, 1_000_000 + 2000);
+  one.run({ 1: -20 }, 1500);
+  assert.ok(one.offset('1') >= -3.05 && one.offset('1') <= -2.5, `3 dB off, not piling up (${one.offset('1')})`);
+  one.run({ 1: -20 }, 3000);
+  assert.ok(one.offset('1') > -0.2, `back up after the pull (${one.offset('1')})`);
+  // Two speech mics, nobody talking (between sentences).
+  const two = rig();
+  two.run({ 1: -20, 2: -60 }, 3000);
+  two.run({ 1: -85, 2: -85 }, 500);
+  const before = two.offset('2');
+  two.mix.feedbackPull('2', -3, 2000, 1_000_000 + 3500);
+  two.run({ 1: -85, 2: -85 }, 1500);
+  assert.ok(two.offset('2') >= Math.max(before - 3.05, -30), `at most 3 dB more (${before} -> ${two.offset('2')})`);
+  assert.ok(two.offset('2') >= -30, 'never past the -30 dB floor');
 });

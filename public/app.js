@@ -38,9 +38,29 @@ const posCss = (pos) => `calc(${pos} * (100% - ${CAP_H}px) + ${CAP_H / 2}px)`;
 function send(cmd) {
   if (ws?.readyState === 1) ws.send(JSON.stringify(cmd));
 }
+// Lost the booth Mac: say so across the whole screen and pause every control, so nobody taps a
+// button (Hands off included) that silently goes nowhere. The Mac sends updates ten times a second,
+// so a few seconds of nothing means the link is gone even if the connection never closed.
+let lastHeard = 0;
+function macLost(lost) {
+  document.body.classList.toggle('mac-lost', lost);
+  $('#macLost').hidden = !lost;
+}
+setInterval(() => {
+  if (!ws || ws.readyState !== 1 || !latest) return;
+  if (Date.now() - lastHeard > 4000) {
+    macLost(true);
+    try {
+      ws.close(); // onclose reconnects
+    } catch {
+      /* already closing */
+    }
+  }
+}, 1000);
 function connect() {
   ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
   ws.onmessage = (e) => {
+    lastHeard = Date.now();
     const msg = JSON.parse(e.data);
     if (msg.type === 'auth-required') {
       const saved = loadPin() ?? linkPin;
@@ -50,6 +70,7 @@ function connect() {
     }
     if (msg.type === 'auth-failed') {
       savePin(null);
+      linkPin = null; // a stale PIN in a saved home-screen link would otherwise use up the tries on every reconnect
       showAuth(msg.retryIn ? `Too many tries. Wait ${msg.retryIn} seconds, then try again.` : "That PIN didn't match. Check the booth Mac and try again.");
       return;
     }
@@ -60,10 +81,12 @@ function connect() {
       return;
     }
     if (msg.type !== 'state') return;
+    macLost(false);
     latest = msg;
     render(latest);
   };
   ws.onclose = () => {
+    if (latest) macLost(true);
     setPill($('#conn'), 'danger', 'Bridge offline — retrying…');
     setTimeout(connect, 1500);
   };

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { modelFromRaw, messagesFor, applyFix, applyComp, applyGate, freshModel, describeTone, RATIOS, tonePaths } from '../src/tone.js';
+import { modelFromRaw, messagesFor, applyFix, applyComp, applyGate, freshModel, describeTone, RATIOS, tonePaths, ToneDesk } from '../src/tone.js';
 import { XR18Simulator } from '../src/simulator/xr18-sim.js';
 import { Bridge } from '../src/bridge.js';
 
@@ -103,6 +103,9 @@ test('bridge: tone is read from the mixer, fixed, undone, saved to the person an
   await wait();
   assert.equal(sim.state.get('/ch/03/dyn/on').value, 0, 'undo took the compressor off again');
   await cmd({ type: 'toneComp', slotId: 'vox1', preset: 'medium', loudDb: -12 });
+  await cmd({ type: 'toneGain', slotId: 'vox1', loudDb: -27 }); // quiet this week: gain up 12 dB
+  await wait();
+  assert.ok(Math.abs(sim.state.get('/headamp/03/gain').value - (32 + 12) / 72) < 1e-6, 'Set level moved the gain to +32 dB');
   await cmd({ type: 'toneSave', slotId: 'vox1' });
   assert.ok(bridge.snapshot().setlist.tone.vox1.saved, 'saved to Sarah');
 
@@ -114,4 +117,28 @@ test('bridge: tone is read from the mixer, fixed, undone, saved to the person an
   await wait(400);
   assert.ok(Math.abs(sim.state.get('/ch/09/eq/1/g').value - (-4 + 15) / 30) < 1e-6, "Sarah's EQ on ch 9");
   assert.equal(sim.state.get('/ch/09/dyn/on').value, 1, "and her compressor");
+  assert.ok(Math.abs(sim.state.get('/headamp/09/gain').value - (20 + 12) / 72) < 1e-6, "but not last week's gain: ch 9 stays at +20 dB (a different mic needs a different gain, and gain changes the in-ears)");
+  assert.match(bridge.snapshot().setlist.tone.vox1?.note ?? '', /Gain left as it is/);
+});
+
+test('automatic tone changes (feedback cuts) survive a person pressing Undo or Before', () => {
+  const sent = [];
+  const desk = new ToneDesk({ client: { setFloat: (a, v) => sent.push([a, v]), setInt: (a, v) => sent.push([a, v]), on() {}, off() {}, query() {} } });
+  const base = freshModel('vocal');
+  desk.raw.set('3', Object.fromEntries(messagesFor('3', base).map((x) => [x.address.startsWith('/headamp') ? 'headamp' : x.address.replace('/ch/03/', ''), x.value])));
+  const m0 = desk.model('3');
+  desk.write(['3'], applyFix(m0, 'vocal', 'muddy').model, 'Muddy'); // the volunteer
+  const m1 = desk.model('3');
+  desk.write(['3'], { ...m1, b3: { ...m1.b3, type: 2, hz: 2500, db: -6, q: 8 } }, 'Feedback at 2.5 kHz', { auto: true }); // the catcher
+  desk.ab(['3'], 'before');
+  assert.equal(desk.model('3').b1.db, m0.b1.db, 'Before: their Muddy change is off');
+  assert.equal(desk.model('3').b3.db, -6, 'Before: the feedback cut stays');
+  desk.ab(['3'], 'after');
+  assert.equal(desk.model('3').b1.db, -2, 'After: Muddy back');
+  desk.undo(['3']);
+  assert.equal(desk.model('3').b1.db, m0.b1.db, 'Undo took off their Muddy');
+  assert.equal(desk.model('3').b3.db, -6, 'Undo kept the feedback cut');
+  desk.write(['3'], { ...desk.model('3'), b3: { ...desk.model('3').b3, db: 0 } }, 'cut removed', { auto: true, clear: true });
+  desk.undo(['3']);
+  assert.equal(desk.model('3').b3.db, 0, 'once the catcher removes its cut, nothing puts it back');
 });

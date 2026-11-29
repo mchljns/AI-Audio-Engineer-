@@ -390,16 +390,46 @@ export class ToneDesk {
     for (const ch of chs) {
       const pair = this.lastAB?.get(ch);
       if (!pair) continue;
-      this.#send(ch, which === 'before' ? pair.before : pair.after, this.model(ch));
+      this.#send(ch, this.#withAuto(ch, which === 'before' ? pair.before : pair.after), this.model(ch));
       pair.hearing = which;
     }
   }
 
-  /** Send a new model to one or more channels (a stereo pair gets the same). Undo-able. */
-  write(chs, next, note) {
+  /** Automatic changes (feedback cuts, bass low cut) laid back on top of whatever a person goes back to. */
+  #withAuto(ch, model) {
+    const o = this.autoOverlay?.get(ch);
+    return o ? { ...model, ...o } : model;
+  }
+
+  /**
+   * Send a new model to one or more channels (a stereo pair gets the same). Undo-able.
+   * `auto`: an automatic change (feedback catcher, bass weeks). It isn't part of anyone's Undo or
+   * Before/After, and it stays in place when a person undoes or compares their own changes.
+   * `clear`: an automatic change taking itself back off.
+   */
+  write(chs, next, note, { auto = false, clear = false } = {}) {
     this.lastAB ??= new Map();
+    this.autoOverlay ??= new Map();
     for (const ch of chs) {
       if (!toneChannelOk(ch)) continue;
+      if (auto) {
+        const cur = this.model(ch);
+        const o = { ...(this.autoOverlay.get(ch) ?? {}) };
+        for (const k of Object.keys(next)) {
+          if (cur && JSON.stringify(cur[k]) === JSON.stringify(next[k])) continue;
+          if (clear) delete o[k];
+          else o[k] = next[k];
+        }
+        if (clear) for (const k of Object.keys(next)) delete o[k];
+        if (Object.keys(o).length) this.autoOverlay.set(ch, o);
+        else this.autoOverlay.delete(ch);
+        // Keep a pending Before/After's "after" in step, so switching back doesn't undo it.
+        const pair = this.lastAB.get(ch);
+        if (pair) pair.after = { ...pair.after, ...next };
+        this.#send(ch, next, cur);
+        if (note) this.notes.set(ch, note);
+        continue;
+      }
       // If someone was listening to "before", the change they're making builds on the "after".
       if (this.lastAB.get(ch)?.hearing === 'before') this.ab([ch], 'after');
       const cur = this.model(ch);
@@ -428,7 +458,7 @@ export class ToneDesk {
     for (const ch of chs.slice(1)) this.history.get(ch)?.pop();
     const cur = this.model(chs[0]);
     for (const ch of chs) {
-      for (const msg of messagesFor(ch, prev, cur)) {
+      for (const msg of messagesFor(ch, this.#withAuto(ch, prev), cur)) {
         if (msg.type === 'i') this.client.setInt(msg.address, msg.value);
         else this.client.setFloat(msg.address, msg.value);
         this.raw.get(ch)[suffixOf(msg.address)] = msg.value;
