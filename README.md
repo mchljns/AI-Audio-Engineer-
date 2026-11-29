@@ -65,7 +65,7 @@ See [docs/NETWORK.md](docs/NETWORK.md) for keeping Spotify working while the iPa
   - **The lock is sticky.** If someone renames the Click channel, it stays protected and the volunteer is warned, until a person sets what the channel is now.
 - **Turn down unused channels** with one tap. Only touches channels with no name and no signal, never click/guide, and only their faders (never the mute), so the in-ears don't change. This helps the noise floor.
 - **Pre/post-service music.** Fades out smoothly when the service starts, and back in to its saved level after the service. If someone grabs the fader during a fade, the fade stops and the person wins.
-- **PIN for other devices.** iPads and phones enter a 4-digit PIN once (shown at the top of the app on the booth Mac). Five wrong tries locks that device out for a minute. The booth Mac itself never needs it.
+- **PIN for other devices.** iPads and phones enter a 6-digit PIN once (shown at the top of the app on the booth Mac). Five wrong tries locks that device out for a minute. The booth Mac itself never needs it.
 - **Console-style mixer view**: side-by-side channel strips with fader, meter, mute, main (LR) assign and a colour-coded name strip, plus the 4 DCA groups at the right. Faders move relative to your finger, so touching one never makes it jump. Tap a name strip to see what the app thinks the channel is, or to change it. The pre-service check and alerts fold away above the strips.
 - **Confirm a channel's role** when the name is unclear (e.g. "Sarah"). The answer is remembered, but only while the channel keeps that name. Rename it, and the app reads the new name again.
 
